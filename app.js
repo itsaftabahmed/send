@@ -21,7 +21,7 @@ async function boot() {
   const { data: admin } = await sb.rpc('is_admin');
   if (!admin) { await sb.auth.signOut(); return showLogin('This account does not have access to this platform.'); }
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
-  $('#who').textContent = session.user.email;
+  $('#who').textContent = session.user.email; $('#who').title = session.user.email; $('#av').textContent = (session.user.email[0] || '?').toUpperCase();
   route();
 }
 function showLogin(msg) {
@@ -75,46 +75,79 @@ document.addEventListener('mousemove', (e) => {
 });
 
 // ---------- dashboard ----------
+let RANGE = 30;
 async function dashboard() {
-  const [days, camps, inb, events, settingsRows] = await Promise.all([
+  const [days, camps, inb, events, settingsRows, listCount] = await Promise.all([
     q(sb.from('daily_stats').select('*').order('day')),
     q(sb.from('campaign_stats').select('*').order('created_at', { ascending: false })),
-    q(sb.from('inbox_today').select('*').order('id')),
-    q(sb.from('events').select('type,created_at,url,contacts(email,first_name,company)').order('created_at', { ascending: false }).limit(15)),
-    q(sb.from('settings').select('key,value').in('key', ['sending_paused', 'ramp'])),
+    q(sb.from('inbox_today').select('*')),
+    q(sb.from('events').select('type,created_at,url,contacts(email,first_name,company)').order('created_at', { ascending: false }).limit(12)),
+    q(sb.from('settings').select('key,value')),
+    sb.from('lists').select('id', { count: 'exact', head: true }),
   ]);
-  const last30 = days.slice(-30);
-  const sum = (k) => last30.reduce((a, r) => a + Number(r[k]), 0);
   const S = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
-  const sent = sum('sent');
+  const cur = days.slice(-RANGE), prev = days.slice(-2 * RANGE, -RANGE);
+  const sum = (rows, k) => rows.reduce((a, r) => a + Number(r[k]), 0);
+  const v = (k) => sum(cur, k), pv = (k) => sum(prev, k);
+  const sent = v('sent'), psent = pv('sent');
   const paused = /^(yes|true|1)$/i.test(S.sending_paused || '');
+  const hasPrev = prev.length === RANGE;
+  const delta = (now, before, isRate) => {
+    if (!hasPrev || (!now && !before)) return '';
+    const d = now - before;
+    if (Math.abs(d) < (isRate ? 0.05 : 0.5)) return '<em class="flat">same as before</em>';
+    return `<em class="${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'} ${isRate ? Math.abs(d).toFixed(1) + ' pts' : fmt(Math.abs(d))}</em>`;
+  };
+  const rate = (a, b) => (b ? (100 * a) / b : 0);
+  const tile = (label, value, sub, d, hot) => `<div class="tile${hot ? ' hot' : ''}"><span class="tl">${label}</span><b>${value}</b><span>${sub}</span>${d ? `<span class="dl">${d} <small>vs previous ${RANGE} days</small></span>` : ''}</div>`;
+
+  // Setup checklist until everything is in place
+  inb.sort((a, b) => Number(a.id.replace(/\D/g, '')) - Number(b.id.replace(/\D/g, '')));
+  const active = inb.filter((i) => i.active);
+  const checks = [
+    ['Add your Gmail to an inbox', active.some((i) => i.email_address), '#inboxes'],
+    ['Add your business address to the email footer', S.sender_footer && !/\[your business address\]/i.test(S.sender_footer), '#settings'],
+    ['Set where reply alerts go', !!S.notify_email, '#settings'],
+    ['Upload a list', listCount.count > 0, '#contacts'],
+    ['Start a campaign', camps.some((c) => c.status !== 'draft'), '#campaigns'],
+  ];
+  const todo = checks.filter((c) => !c[1]).length;
+
+  const funnel = [['Sent', sent], ['Opened', v('opened')], ['Clicked', v('clicked')], ['Replied', v('replied')], ['Booked', v('booked')]];
   view.innerHTML = `
-    <div class="row"><div><h1 class="d">Dashboard</h1><p class="sub">Last 30 days.${paused ? ' <span class="err">Sending is paused (Settings).</span>' : ''}</p></div><span class="spacer"></span>
-    <a class="btn" href="#contacts" style="text-decoration:none">Upload a list</a><a class="btn" href="#campaigns" style="text-decoration:none">New campaign</a></div>
+    <div class="head"><div><h1 class="d">Dashboard</h1>
+      <p class="sub">${paused ? '<span class="pill warn">Sending is paused</span> ' : '<span class="pill ok">Sending is on</span> '}${fmt(active.length)} active ${active.length === 1 ? 'inbox' : 'inboxes'} · ${fmt(camps.filter((c) => c.status === 'active').length)} active campaigns</p></div>
+      <div class="row"><div class="seg" role="group" aria-label="Date range">${[7, 30, 90].map((n) => `<button data-r="${n}" class="${n === RANGE ? 'on' : ''}">${n} days</button>`).join('')}</div>
+      <a class="btn" href="#contacts">Upload a list</a><a class="btn primary" href="#campaigns">New campaign</a></div></div>
+    ${todo ? `<div class="card setup"><div class="row"><h3>Finish setting up</h3><span class="note">${checks.length - todo} of ${checks.length} done</span></div>
+      <ol>${checks.map(([t, ok, href]) => `<li class="${ok ? 'done' : ''}"><span class="ck">${ok ? '✓' : ''}</span>${ok ? esc(t) : `<a href="${href}">${esc(t)}</a>`}</li>`).join('')}</ol></div>` : ''}
     <div class="tiles">
-      <div class="tile"><b>${fmt(sent)}</b><span>Emails sent</span></div>
-      <div class="tile"><b>${pct(sum('opened'), sent)}</b><span>Open rate (${fmt(sum('opened'))})</span></div>
-      <div class="tile"><b>${pct(sum('clicked'), sent)}</b><span>Click rate (${fmt(sum('clicked'))})</span></div>
-      <div class="tile hot"><b>${pct(sum('replied'), sent)}</b><span>Reply rate (${fmt(sum('replied'))})</span></div>
-      <div class="tile hot"><b>${fmt(sum('booked'))}</b><span>Calls booked</span></div>
-      <div class="tile"><b>${pct(sum('bounced'), sent)}</b><span>Bounce rate (${fmt(sum('bounced'))})</span></div>
-      <div class="tile"><b>${fmt(sum('unsubscribed'))}</b><span>Unsubscribes</span></div>
+      ${tile('Emails sent', fmt(sent), `last ${RANGE} days`, delta(sent, psent))}
+      ${tile('Reply rate', sent ? rate(v('replied'), sent).toFixed(1) + '%' : '–', `${fmt(v('replied'))} replies`, delta(rate(v('replied'), sent), rate(pv('replied'), psent), true), true)}
+      ${tile('Calls booked', fmt(v('booked')), 'from these emails', delta(v('booked'), pv('booked')), true)}
+      ${tile('Click rate', sent ? rate(v('clicked'), sent).toFixed(1) + '%' : '–', `${fmt(v('clicked'))} clicked`, delta(rate(v('clicked'), sent), rate(pv('clicked'), psent), true))}
+      ${tile('Open rate', sent ? rate(v('opened'), sent).toFixed(1) + '%' : '–', 'approximate', delta(rate(v('opened'), sent), rate(pv('opened'), psent), true))}
+      ${tile('Bounce rate', sent ? rate(v('bounced'), sent).toFixed(1) + '%' : '–', `${fmt(v('bounced'))} bounced · ${fmt(v('unsubscribed'))} unsubscribed`, '')}
     </div>
-    <p class="note" style="margin-top:8px">Opens are rough: some email apps load images automatically or block them. Trust clicks and replies more.</p>
-    <div class="grid2">
-      <div><h2>Emails sent per day</h2><div class="card">${barChart(last30, 'sent', 'sent')}</div></div>
-      <div><h2>Replies per day</h2><div class="card">${barChart(last30, 'replied', 'replies', true)}</div></div>
+    <div class="grid3">
+      <div class="card span2"><div class="ch"><h3>Emails sent per day</h3><span class="note">hover a bar for the day</span></div>${barChart(cur, 'sent', 'sent')}</div>
+      <div class="card"><h3>From send to booked call</h3><p class="note">Last ${RANGE} days</p>
+        <div class="funnel">${funnel.map(([l, n], i) => `<div class="fr"><span>${l}</span><div class="fb"><i style="width:${sent ? Math.max(n ? 2 : 0, (100 * n) / sent) : 0}%" class="${i >= 3 ? 'hot' : ''}"></i></div><b>${fmt(n)}</b><small>${i && sent ? rate(n, sent).toFixed(1) + '%' : ''}</small></div>`).join('')}</div>
+        <p class="note" style="margin-top:10px">Opens are rough: some email apps load images automatically, others block them. Trust clicks and replies.</p></div>
     </div>
-    <h2>Campaigns</h2>
-    <div class="card scroll">${campaignTable(camps)}</div>
-    <div class="grid2">
-      <div><h2>Inboxes today</h2><div class="card scroll"><table><thead><tr><th>Inbox</th><th>Address</th><th class="n">Sent today</th><th>Status</th></tr></thead><tbody>
-        ${inb.filter((i) => i.active).map((i) => `<tr><td>${esc(i.id)}</td><td>${esc(i.email_address || '–')}</td><td class="n">${fmt(i.sent_today)} / ${capFor(i, S.ramp)}</td><td>${badge('active')}</td></tr>`).join('') || '<tr><td colspan="4" class="note">No active inboxes. Turn one on in Inboxes.</td></tr>'}
-      </tbody></table></div></div>
-      <div><h2>Latest activity</h2><div class="card"><ul class="feed">
-        ${events.map((e) => `<li>${badge(e.type)}<span>${esc(e.contacts?.first_name || '')} ${esc(e.contacts?.email || '')}${e.url ? ` <span class="note">${esc(e.url)}</span>` : ''}</span><time>${when(e.created_at)}</time></li>`).join('') || '<li class="note">Nothing yet.</li>'}
-      </ul></div></div>
+    <div class="grid3">
+      <div class="card span2"><div class="ch"><h3>Campaigns</h3><a href="#campaigns">All campaigns →</a></div><div class="scroll">${campaignTable(camps)}</div></div>
+      <div class="card"><div class="ch"><h3>Inboxes today</h3><a href="#inboxes">Manage →</a></div>
+        ${active.map((i) => { const cap = capFor(i, S.ramp); return `<div class="meter"><div class="row"><b>${esc(i.email_address || i.id)}</b><span class="spacer"></span><span class="note">${fmt(i.sent_today)} / ${cap}</span></div><div class="mb"><i style="width:${Math.min(100, (100 * i.sent_today) / Math.max(1, cap))}%"></i></div></div>`; }).join('') || '<p class="note">No inbox is switched on. <a href="#inboxes">Add one</a>.</p>'}
+      </div>
+    </div>
+    <div class="grid3">
+      <div class="card span2"><div class="ch"><h3>Replies per day</h3></div>${barChart(cur, 'replied', 'replies', true)}</div>
+      <div class="card"><div class="ch"><h3>Latest activity</h3></div><ul class="feed">
+        ${events.map((e) => `<li>${badge(e.type)}<span class="who">${esc(e.contacts?.first_name || e.contacts?.email || '')}${e.contacts?.company ? ` <span class="note">${esc(e.contacts.company)}</span>` : ''}</span><time>${when(e.created_at)}</time></li>`).join('') || '<li class="note">Nothing yet. Activity appears here as emails go out.</li>'}
+      </ul></div>
     </div>`;
+  view.querySelectorAll('.seg button').forEach((b) => b.onclick = () => { RANGE = Number(b.dataset.r); dashboard(); });
 }
 function capFor(i, ramp) {
   const r = String(ramp || '5,10,15,20').split(',').map(Number);
@@ -124,7 +157,7 @@ function capFor(i, ramp) {
 function campaignTable(camps) {
   if (!camps.length) return '<p class="note">No campaigns yet. <a href="#campaigns">Create one</a>.</p>';
   return `<table><thead><tr><th>Campaign</th><th>Status</th><th class="n">Contacts</th><th class="n">Sent</th><th class="n">Opened</th><th class="n">Clicked</th><th class="n">Replied</th><th class="n">Booked</th><th class="n">Bounced</th><th class="n">Unsub</th></tr></thead><tbody>
-  ${camps.map((c) => `<tr class="click" data-href="#campaign/${c.id}"><td><b>${esc(c.name)}</b></td><td>${badge(c.status)}</td><td class="n">${fmt(c.enrolled)}</td><td class="n">${fmt(c.sent)}</td>
+  ${camps.map((c) => `<tr class="click" data-href="#campaign/${c.id}"><td class="cn"><b>${esc(c.name)}</b></td><td>${badge(c.status)}</td><td class="n">${fmt(c.enrolled)}</td><td class="n">${fmt(c.sent)}</td>
     <td class="n">${fmt(c.opened)} <span class="note">${pct(c.opened, c.sent)}</span></td><td class="n">${fmt(c.clicked)} <span class="note">${pct(c.clicked, c.sent)}</span></td>
     <td class="n">${fmt(c.replied)} <span class="note">${pct(c.replied, c.enrolled)}</span></td><td class="n">${fmt(c.booked)}</td><td class="n">${fmt(c.bounced)}</td><td class="n">${fmt(c.unsubscribed)}</td></tr>`).join('')}
   </tbody></table>`;
@@ -326,16 +359,71 @@ async function inboxes() {
 }
 
 // ---------- settings ----------
+const DAYS = [['1', 'Mon'], ['2', 'Tue'], ['3', 'Wed'], ['4', 'Thu'], ['5', 'Fri'], ['6', 'Sat'], ['7', 'Sun']];
+const ZONES = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Toronto', 'Europe/London', 'Europe/Dublin', 'Europe/Paris', 'Europe/Berlin', 'Europe/Amsterdam', 'Australia/Sydney', 'Asia/Dubai', 'Asia/Karachi', 'UTC'];
 async function settings() {
-  const rows = (await q(sb.from('settings').select('*').order('key'))).filter((r) => !['link_secret', 'n8n_api_key'].includes(r.key));
-  view.innerHTML = `<h1 class="d">Settings</h1><p class="sub">These control every campaign.</p>
-    <div class="card scroll"><table><thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr><td><b>${esc(r.key.replace(/_/g, ' '))}</b></td><td style="min-width:220px"><input data-k="${esc(r.key)}" value="${esc(r.value)}"></td><td class="note">${esc(r.description)}</td></tr>`).join('')}
-    </tbody></table><div class="row" style="margin-top:12px"><button class="primary" id="saveS">Save settings</button></div></div>`;
-  $('#saveS').onclick = async () => {
-    for (const i of view.querySelectorAll('input[data-k]')) await q(sb.from('settings').update({ value: i.value.trim() }).eq('key', i.dataset.k));
+  const S = Object.fromEntries((await q(sb.from('settings').select('key,value'))).map((r) => [r.key, r.value]));
+  const yes = (k) => /^(yes|true|1)$/i.test(S[k] || '');
+  const hours = (sel) => Array.from({ length: 25 }, (_, h) => `<option value="${h}" ${String(h) === String(sel) ? 'selected' : ''}>${h === 24 ? 'midnight (24:00)' : String(h).padStart(2, '0') + ':00'}</option>`).join('');
+  const zones = (sel) => [...new Set([sel, ...ZONES].filter(Boolean))].map((z) => `<option ${z === sel ? 'selected' : ''}>${esc(z)}</option>`).join('');
+  const days = String(S.send_days || '').split(',').map((x) => x.trim());
+  const [gMin, gMax] = String(S.random_gap_minutes || '1-15').split('-');
+  const ramp = String(S.ramp || '5,10,15,20').split(',');
+  const toggle = (id, on, label, help) => `<label class="tg"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span class="sw"></span><span><b>${label}</b><small>${help}</small></span></label>`;
+  const field = (id, label, help, input) => `<div class="fld"><label for="${id}">${label}</label>${input}${help ? `<small>${help}</small>` : ''}</div>`;
+  view.innerHTML = `
+    <div class="head"><div><h1 class="d">Settings</h1><p class="sub">These apply to every campaign.</p></div><button class="primary" id="saveS">Save changes</button></div>
+    <div class="sections"><div class="col">
+      <section class="card"><h3>Sending</h3>
+        ${toggle('s_paused', yes('sending_paused'), 'Pause all sending', 'Stops every campaign right away. Nothing is lost; switch off to continue.')}
+        <div class="two">
+          ${field('s_ws', 'Send from', "In each contact's own time zone", `<select id="s_ws">${hours(S.send_window_start)}</select>`)}
+          ${field('s_we', 'Send until', 'Emails stop at this hour', `<select id="s_we">${hours(S.send_window_end)}</select>`)}
+        </div>
+        ${field('', 'Sending days', "In each contact's own time zone", `<div class="days">${DAYS.map(([v, l]) => `<label><input type="checkbox" class="dy" value="${v}" ${days.includes(v) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>`)}
+        ${field('s_gmin', 'Random gap before each email', 'A random wait between these two numbers (in minutes), so emails never go out in a batch.', `<div class="range"><input id="s_gmin" type="number" min="0" max="60" step="0.5" value="${esc(gMin)}" aria-label="Minimum minutes"><span>to</span><input id="s_gmax" type="number" min="0" max="60" step="0.5" value="${esc(gMax ?? gMin)}" aria-label="Maximum minutes"><span>minutes</span></div>`)}
+        ${field('s_prun', 'Emails per inbox each run', 'n8n runs every 20 minutes. 1 keeps sending slow and natural.', `<input id="s_prun" type="number" min="1" max="10" value="${esc(S.per_run_per_inbox)}" style="max-width:120px">`)}
+        ${field('', 'Daily limit per inbox while warming up', 'New inboxes start low and grow each week. Never above the inbox\'s own maximum.', `<div class="ramp">${['Week 1', 'Week 2', 'Week 3', 'Week 4+'].map((w, i) => `<label><span>${w}</span><input class="rp" type="number" min="1" max="100" value="${esc(ramp[i] ?? ramp[ramp.length - 1])}"></label>`).join('')}</div>`)}
+      </section>
+      <section class="card"><h3>Alerts and reports</h3>
+        ${field('s_notify', 'Send reply and booking alerts to', 'n8n emails you here when someone replies or books', `<input id="s_notify" type="email" placeholder="you@example.com" value="${esc(S.notify_email)}">`)}
+        ${field('s_daytz', 'Your time zone', 'Used to count "today" for daily limits and charts', `<select id="s_daytz">${zones(S.day_timezone)}</select>`)}
+      </section></div><div class="col">
+      <section class="card"><h3>Your emails</h3>
+        ${field('s_footer', 'Footer', 'Shown under every email. Include your business address. An unsubscribe link is added after it.', `<textarea id="s_footer" rows="2" style="min-height:70px">${esc(S.sender_footer)}</textarea>`)}
+        ${field('s_book', 'Booking link', 'Used where you write {{booking_link}} in an email', `<input id="s_book" type="url" placeholder="https://..." value="${esc(S.booking_link)}">`)}
+        ${toggle('s_clicks', yes('track_clicks'), 'Track link clicks', 'Links go through a short redirect so clicks can be counted.')}
+        ${toggle('s_opens', yes('track_opens'), 'Track opens', 'Adds an invisible image. Approximate, and can slightly affect inbox placement.')}
+      </section>
+      <section class="card"><h3>Who gets emailed</h3>
+        ${field('s_block', 'Never email these countries', 'Separate with commas. Contacts with these countries are skipped on upload and never emailed.', `<input id="s_block" value="${esc(S.blocked_countries)}">`)}
+        ${field('s_deftz', 'Time zone for contacts without one', 'Used for sending hours when a contact has no time zone', `<select id="s_deftz">${zones(S.default_timezone)}</select>`)}
+      </section>
+      <section class="card"><h3>Advanced</h3>
+        ${field('s_app', 'Platform address', 'Used for the unsubscribe page link. Change only if the web address changes.', `<input id="s_app" type="url" value="${esc(S.app_url)}">`)}
+      </section></div>
+    </div>
+    <div class="row" style="margin-top:16px"><span class="spacer"></span><button class="primary" id="saveS2">Save changes</button></div>`;
+  const save = async () => {
+    const dsel = [...view.querySelectorAll('.dy:checked')].map((x) => x.value);
+    if (!dsel.length) { toast('Choose at least one sending day.', true); return; }
+    if (Number($('#s_we').value) <= Number($('#s_ws').value)) { toast('"Send until" must be later than "Send from".', true); return; }
+    const vals = {
+      sending_paused: $('#s_paused').checked ? 'yes' : 'no',
+      send_window_start: $('#s_ws').value, send_window_end: $('#s_we').value, send_days: dsel.join(','),
+      random_gap_minutes: `${Number($('#s_gmin').value) || 0}-${Math.max(Number($('#s_gmin').value) || 0, Number($('#s_gmax').value) || 0)}`,
+      per_run_per_inbox: String(Math.max(1, Number($('#s_prun').value) || 1)),
+      ramp: [...view.querySelectorAll('.rp')].map((x) => Math.max(1, Number(x.value) || 1)).join(','),
+      sender_footer: $('#s_footer').value.trim(), booking_link: $('#s_book').value.trim(),
+      track_clicks: $('#s_clicks').checked ? 'yes' : 'no', track_opens: $('#s_opens').checked ? 'yes' : 'no',
+      blocked_countries: $('#s_block').value.split(',').map((x) => x.trim()).filter(Boolean).join(','),
+      default_timezone: $('#s_deftz').value, notify_email: $('#s_notify').value.trim(), day_timezone: $('#s_daytz').value,
+      app_url: $('#s_app').value.trim().replace(/\/$/, ''),
+    };
+    for (const [key, value] of Object.entries(vals)) await q(sb.from('settings').update({ value }).eq('key', key));
     toast('Settings saved');
   };
+  $('#saveS').onclick = save; $('#saveS2').onclick = save;
 }
 
 // ---------- n8n setup ----------
