@@ -189,7 +189,7 @@ async function campaign(id) {
     q(sb.from('campaign_stats').select('*').eq('id', id).single()),
     q(sb.from('step_stats').select('*').eq('campaign_id', id).order('step')),
     q(sb.from('list_stats').select('*').order('created_at', { ascending: false })),
-    q(sb.from('enrollments').select('status,step,next_send_at,last_sent_at,inbox,contacts(email,first_name,company)').eq('campaign_id', id).order('last_sent_at', { ascending: false, nullsFirst: false }).limit(200)),
+    q(sb.from('enrollments').select('id,status,step,next_send_at,last_sent_at,send_now,inbox,contacts(email,first_name,company)').eq('campaign_id', id).order('last_sent_at', { ascending: false, nullsFirst: false }).limit(200)),
   ]);
   const vars = ['first_name', 'last_name', 'company', 'niche', 'city', 'country', 'website', 'personal_line', 'booking_link'];
   const stepRow = (s, i) => `<div class="step" data-i="${i}"><div class="row"><b>Email ${i + 1}</b><span class="note">${i === 0 ? 'sent first' : 'sent ' + esc(c.follow_up_days) + ' days after the previous one, if no reply'}</span><span class="spacer"></span><button class="small" data-del="${i}">Remove</button></div>
@@ -226,11 +226,14 @@ async function campaign(id) {
           <p class="note">Choose the lists to email. People already in this campaign, unsubscribed or bounced are skipped.</p>
           ${lists.length ? lists.map((l) => `<label class="row" style="color:var(--ink);font-size:14px;margin:8px 0"><input type="checkbox" value="${l.id}" style="width:auto"> ${esc(l.name)} <span class="note">${fmt(l.contacts)} contacts</span></label>`).join('') : '<p class="note">No lists yet. <a href="#contacts">Upload one</a>.</p>'}
           <button class="primary" id="startC" ${lists.length ? '' : 'disabled'}>${c.status === 'draft' ? 'Start campaign' : 'Add to campaign'}</button>
-          <p class="note">Sending follows your Settings: working hours in each contact's time zone, daily limits per inbox and random gaps.</p>
+          <p class="note">Sending follows your Settings: working hours in each contact's time zone, daily limits per inbox and natural gaps. Use <b>Send now</b> next to a contact to send their next email straight away.</p>
         </div>
         <h2>Contacts in this campaign</h2>
-        <div class="card scroll" style="max-height:520px;overflow:auto"><table><thead><tr><th>Contact</th><th>Status</th><th class="n">Emails sent</th><th>Next email</th></tr></thead><tbody>
-          ${enr.map((e) => `<tr><td>${esc(e.contacts?.first_name || '')} <span class="note">${esc(e.contacts?.email || '')}</span></td><td>${badge(e.status)}</td><td class="n">${e.step}</td><td class="note">${['queued', 'in_sequence'].includes(e.status) ? (e.next_send_at ? when(e.next_send_at) : 'next run') : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="note">No contacts yet.</td></tr>'}
+        <div class="card scroll" style="max-height:520px;overflow:auto"><table><thead><tr><th>Contact</th><th>Status</th><th class="n">Sent</th><th>Next email</th><th></th></tr></thead><tbody>
+          ${enr.map((e) => { const waiting = ['queued', 'in_sequence'].includes(e.status); const due = !e.next_send_at || Date.parse(e.next_send_at) <= Date.now();
+            const nxt = !waiting ? '' : e.send_now ? '<span class="ok">Sending within 2 minutes</span>' : due ? 'In the next sending hours' : when(e.next_send_at);
+            return `<tr><td>${esc(e.contacts?.first_name || '')} <span class="note">${esc(e.contacts?.email || '')}</span></td><td>${badge(e.status)}</td><td class="n">${e.step}</td><td class="note">${nxt}</td>
+            <td>${waiting && !e.send_now && c.status === 'active' ? `<button class="small sendnow" data-e="${e.id}" title="Skip sending hours and gaps for this one email">Send now</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="5" class="note">No contacts yet.</td></tr>'}
         </tbody></table></div>
       </div>
     </div>`;
@@ -255,6 +258,11 @@ async function campaign(id) {
     const r = await q(sb.rpc('start_campaign', { p_campaign: id, p_list_ids: ids }));
     toast(`${fmt(r.enrolled)} contacts added. Sending starts on the next run.`); route();
   };
+  view.querySelectorAll('.sendnow').forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    await q(sb.from('enrollments').update({ send_now: true }).eq('id', b.dataset.e));
+    toast('Queued to send now. It goes out within about 2 minutes, as long as n8n is running.'); route();
+  });
   $('#pause') && ($('#pause').onclick = async () => { await q(sb.from('campaigns').update({ status: 'paused' }).eq('id', id)); route(); });
   $('#resume') && ($('#resume').onclick = async () => { await q(sb.from('campaigns').update({ status: 'active' }).eq('id', id)); route(); });
 }
@@ -382,7 +390,7 @@ async function settings() {
         </div>
         ${field('', 'Sending days', "In each contact's own time zone", `<div class="days">${DAYS.map(([v, l]) => `<label><input type="checkbox" class="dy" value="${v}" ${days.includes(v) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>`)}
         ${field('s_gmin', 'Random gap before each email', 'A random wait between these two numbers (in minutes), so emails never go out in a batch.', `<div class="range"><input id="s_gmin" type="number" min="0" max="60" step="0.5" value="${esc(gMin)}" aria-label="Minimum minutes"><span>to</span><input id="s_gmax" type="number" min="0" max="60" step="0.5" value="${esc(gMax ?? gMin)}" aria-label="Maximum minutes"><span>minutes</span></div>`)}
-        ${field('s_prun', 'Emails per inbox each run', 'n8n runs every 20 minutes. 1 keeps sending slow and natural.', `<input id="s_prun" type="number" min="1" max="10" value="${esc(S.per_run_per_inbox)}" style="max-width:120px">`)}
+        ${field('s_igap', 'Minimum time between emails from the same inbox', 'In minutes. Keeps each Gmail sending at a natural pace. "Send now" skips this.', `<input id="s_igap" type="number" min="1" max="240" value="${esc(S.inbox_min_gap_minutes || '20')}" style="max-width:120px">`)}
         ${field('', 'Daily limit per inbox while warming up', 'New inboxes start low and grow each week. Never above the inbox\'s own maximum.', `<div class="ramp">${['Week 1', 'Week 2', 'Week 3', 'Week 4+'].map((w, i) => `<label><span>${w}</span><input class="rp" type="number" min="1" max="100" value="${esc(ramp[i] ?? ramp[ramp.length - 1])}"></label>`).join('')}</div>`)}
       </section>
       <section class="card"><h3>Alerts and reports</h3>
@@ -412,7 +420,7 @@ async function settings() {
       sending_paused: $('#s_paused').checked ? 'yes' : 'no',
       send_window_start: $('#s_ws').value, send_window_end: $('#s_we').value, send_days: dsel.join(','),
       random_gap_minutes: `${Number($('#s_gmin').value) || 0}-${Math.max(Number($('#s_gmin').value) || 0, Number($('#s_gmax').value) || 0)}`,
-      per_run_per_inbox: String(Math.max(1, Number($('#s_prun').value) || 1)),
+      inbox_min_gap_minutes: String(Math.max(1, Number($('#s_igap').value) || 20)),
       ramp: [...view.querySelectorAll('.rp')].map((x) => Math.max(1, Number(x.value) || 1)).join(','),
       sender_footer: $('#s_footer').value.trim(), booking_link: $('#s_book').value.trim(),
       track_clicks: $('#s_clicks').checked ? 'yes' : 'no', track_opens: $('#s_opens').checked ? 'yes' : 'no',
