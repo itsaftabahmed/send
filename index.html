@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send | Aftab Ahmed</title>
+<meta name="robots" content="noindex,nofollow">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,500..900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="login" class="login hidden">
+  <div class="card">
+    <div class="logo">AFTAB <span>AHMED</span></div>
+    <h1 class="d">Send</h1>
+    <p class="note" id="loginNote">Sign in to your email platform.</p>
+    <form id="loginForm">
+      <label for="em">Email</label><input id="em" type="email" autocomplete="email" required>
+      <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" minlength="8" required>
+      <div class="row" style="margin-top:16px"><button class="primary" type="submit">Sign in</button><button type="button" id="signupBtn">Create account</button></div>
+      <p class="note" id="loginMsg"></p>
+    </form>
+  </div>
+</div>
+<div id="app" class="shell hidden">
+  <nav>
+    <div class="logo">AFTAB <span>AHMED</span></div>
+    <a href="#dashboard">Dashboard</a>
+    <a href="#campaigns">Campaigns</a>
+    <a href="#contacts">Contacts</a>
+    <a href="#inboxes">Inboxes</a>
+    <a href="#settings">Settings</a>
+    <a href="#setup">Connect n8n</a>
+    <div class="foot"><div id="who"></div><button class="small" id="logout">Sign out</button></div>
+  </nav>
+  <main id="view"></main>
+</div>
+<div class="tip" id="tip"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
