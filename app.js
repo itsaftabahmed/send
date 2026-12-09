@@ -311,7 +311,7 @@ function mapper(parsed, fileName) {
 async function inboxes() {
   const [rows, s] = await Promise.all([q(sb.from('inbox_today').select('*').order('id')), q(sb.from('settings').select('value').eq('key', 'ramp').single())]);
   rows.sort((a, b) => Number(a.id.replace(/\D/g, '')) - Number(b.id.replace(/\D/g, '')));
-  view.innerHTML = `<h1 class="d">Inboxes</h1><p class="sub">Up to 15 Gmail inboxes send in parallel. Each must also be connected in n8n (the "Send from inboxN" node).</p>
+  view.innerHTML = `<h1 class="d">Inboxes</h1><p class="sub">Up to 10 Gmail inboxes send in parallel. Each must also be connected in n8n (the "Send from inboxN" node).</p>
     <div class="card scroll"><table><thead><tr><th>Inbox</th><th>Gmail address</th><th>Sender name</th><th>Start date</th><th class="n">Max a day</th><th class="n">Today</th><th>On</th><th></th></tr></thead><tbody>
     ${rows.map((r) => `<tr data-id="${esc(r.id)}"><td><b>${esc(r.id)}</b></td><td><input class="ea" value="${esc(r.email_address || '')}" placeholder="you@gmail.com"></td><td><input class="sn" value="${esc(r.sender_name)}"></td>
       <td><input class="sd" type="date" value="${esc(r.start_date)}"></td><td class="n"><input class="md" type="number" min="1" max="100" value="${esc(r.max_daily)}" style="width:80px"></td>
