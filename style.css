@@ -256,3 +256,29 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 .dform h3{margin:0 0 8px;font-size:18px;text-transform:none;font-family:inherit}
 @media(max-width:900px){.editor{grid-template-columns:minmax(0,1fr)}.editor>div:last-child{position:static}.citem{grid-template-columns:minmax(0,1fr)}.cnums{justify-content:flex-start}}
 @media(max-width:600px){.choices{grid-template-columns:minmax(0,1fr)}.summary{grid-template-columns:minmax(0,1fr)}.testrow{flex-direction:column;align-items:stretch}}
+
+/* ---------- outreach ---------- */
+.tiles.score{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.tile b small.of{font-size:15px;color:var(--mute);font-weight:700}
+.tile .mb{margin:8px 0 6px}
+.tile.mission{border-color:var(--red);background:#160b0c}
+.tile.mission b{color:var(--redt)}
+button.tile{font:inherit;text-align:left;color:var(--ink);cursor:pointer;min-height:0;display:block;font-weight:400}
+button.tile b{font-weight:900}
+button.tile.warn{border-color:#5a4a1f}
+button.tile.warn b{color:var(--warn)}
+.weekcard{margin-bottom:12px}
+.weekcard .tiles{margin-bottom:0}
+.msgcard{position:relative}
+.mprev{white-space:pre-wrap;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:14px;min-height:220px;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.otab select,.otab input{font-size:14px;padding:6px 8px;min-width:0}
+.otab select{width:150px}
+.otab input[type=date]{width:150px;color-scheme:dark}
+.otab tr.due td{background:#1a1508}
+.nt{color:var(--mute);cursor:help}
+code.ph{background:var(--bg);border:1px solid var(--line2);border-radius:4px;padding:1px 5px;font-size:12px}
+.tpl{margin-bottom:10px}
+.tpl textarea{min-height:120px}
+@media(max-width:600px){.otab thead{display:none}.otab tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;padding:10px 0;border-bottom:1px solid var(--line)}.otab td{border:0;padding:0}.otab td:nth-child(1){grid-column:1/-1}.otab td:nth-child(5){display:none}.otab select,.otab input[type=date]{width:100%}}
+.row>.chips{flex:1 1 auto;min-width:0}
+@media(max-width:600px){#olog .row>input{max-width:none!important;flex:1 1 100%}}

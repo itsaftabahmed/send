@@ -51,7 +51,7 @@ $('#signupBtn').addEventListener('click', async () => {
 $('#logout').addEventListener('click', async () => { await sb.auth.signOut(); showLogin(); });
 
 // ---------- routing ----------
-const routes = { home, campaigns, campaign, new: newCampaign, contacts, settings };
+const routes = { home, outreach, campaigns, campaign, new: newCampaign, contacts, settings };
 function route() {
   const [name, ...args] = (location.hash.slice(1) || 'home').split('/');
   const nav = { campaign: 'campaigns', new: 'campaigns' }[name] || name;
@@ -109,6 +109,7 @@ async function home() {
     getSettings(),
     sb.from('lists').select('id', { count: 'exact', head: true }),
   ]);
+  const sc = await scoreboard();
   const accounts = inb.filter((i) => i.active && i.email_address);
   const checks = [
     ['Add a Gmail account to send from', accounts.length > 0, '#settings/accounts'],
@@ -121,7 +122,8 @@ async function home() {
   const top = `<div class="head"><div><h1 class="d">Home</h1><p class="sub">${paused ? '<span class="badge b-wait">Sending paused</span>' : '<span class="badge b-go">Sending on</span>'} &nbsp;${fmt(accounts.length)} sending ${accounts.length === 1 ? 'account' : 'accounts'} · ${fmt(camps.filter((c) => c.status === 'active').length)} campaigns sending</p></div>
     <a class="btn primary big" href="#new">+ New campaign</a></div>
     ${todo ? `<div class="card setup"><div class="row"><h3>Get set up</h3><span class="note">${checks.length - todo} of ${checks.length} done</span></div>
-      <ol>${checks.map(([t, ok, href]) => `<li class="${ok ? 'done' : ''}"><span class="ck">${ok ? '✓' : ''}</span>${ok ? esc(t) : `<a href="${href}">${esc(t)}</a>`}</li>`).join('')}</ol></div>` : ''}`;
+      <ol>${checks.map(([t, ok, href]) => `<li class="${ok ? 'done' : ''}"><span class="ck">${ok ? '✓' : ''}</span>${ok ? esc(t) : `<a href="${href}">${esc(t)}</a>`}</li>`).join('')}</ol></div>` : ''}
+    <div class="card weekcard"><div class="ch"><h3>This week</h3><a href="#outreach">Log outreach →</a></div>${scoreTiles(sc, true)}${Number(sc.follow_ups_due) ? `<p class="warnrow" style="margin:10px 0 0">⚠ ${fmt(sc.follow_ups_due)} follow-ups due. <a href="#outreach">Open Outreach</a></p>` : ''}</div>`;
   if (!camps.length) {
     view.innerHTML = top + `<div class="empty card"><h2 class="d">Send your first campaign</h2><p>Upload a CSV, write your emails (we've drafted them for you), and launch. Replies, clicks and booked calls show up here.</p><a class="btn primary big" href="#new">+ New campaign</a></div>`;
     return;
@@ -653,6 +655,212 @@ async function settings(tab = 'general') {
     $('#copyB').onclick = () => navigator.clipboard.writeText(`${FN}/booked?key=${key}`).then(() => toast('Webhook address copied'));
     $('#saveA').onclick = () => saveVals({ app_url: $('#s_app').value.trim().replace(/\/$/, '') });
   }
+}
+
+// ---------- outreach ----------
+const CHANNELS = [['email', 'Email'], ['linkedin', 'LinkedIn'], ['instagram', 'Instagram'], ['whatsapp', 'WhatsApp'], ['facebook', 'Facebook'], ['call', 'Call'], ['other', 'Other']];
+const CH = Object.fromEntries(CHANNELS);
+const OSTAT = { contacted: ['Contacted', 'muted'], replied: ['Replied', 'go'], call_booked: ['Call booked', 'hot'], client: ['Client', 'hot'], not_interested: ['Not interested', 'muted'], no_response: ['No response', 'wait'] };
+const MISSION_END = Date.parse('2027-03-31T23:59:59');
+const localDate = (ms = Date.now()) => new Date(ms - new Date(ms).getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+const TARGETS = { reached: 150, replies: 6, calls: 3, clients_week: 1 };
+async function scoreboard() { return (await q(sb.from('weekly_scoreboard').select('*').single())) || {}; }
+function scoreTiles(sc, compact) {
+  const days = Math.max(0, Math.ceil((MISSION_END - Date.now()) / 864e5));
+  const t = (label, n, target, hot) => { const ok = Number(n) >= target; return `<div class="tile${hot ? ' hot' : ''}"><span class="tl">${label}</span><b>${fmt(n)} <small class="of">/ ${fmt(target)}</small></b><div class="mb"><i style="width:${Math.min(100, (100 * Number(n)) / target)}%"></i></div><span>${ok ? '<span class="ok">Target hit</span>' : `${fmt(Math.max(0, target - Number(n)))} to go`}</span></div>`; };
+  return `<div class="tiles score">
+    ${t('Reached this week', sc.reached || 0, TARGETS.reached)}
+    ${t('Replies', sc.replies || 0, TARGETS.replies)}
+    ${t('Calls booked', sc.calls || 0, TARGETS.calls, true)}
+    ${t('Clients signed', sc.clients_week || 0, TARGETS.clients_week, true)}
+    <div class="tile mission"><span class="tl">Mission: 10 clients by 31 Mar 2027</span><b>${fmt(sc.clients_total || 0)} <small class="of">/ 10</small></b><div class="mb"><i style="width:${Math.min(100, (100 * Number(sc.clients_total || 0)) / 10)}%"></i></div><span>${fmt(days)} days left</span></div>
+    ${compact ? '' : `<button class="tile due${Number(sc.follow_ups_due) ? ' warn' : ''}" id="dueTile"><span class="tl">Follow-ups due</span><b>${fmt(sc.follow_ups_due || 0)}</b><span>${Number(sc.follow_ups_due) ? 'Show them' : 'All caught up'}</span></button>`}
+  </div>`;
+}
+function fillTemplate(body, f, S) {
+  const first = String(f.person || '').trim().split(/\s+/)[0] || 'there';
+  body = String(body || '').replace(/^(Subject:[^\n]*?)\{\{\s*first_name\s*\}\},?\s*/i, (m, a) => (f.person ? m : a));
+  const vars = { first_name: first, business: f.business || 'your business', niche: f.niche || 'local', city: f.city || '', personal_line: f.personal_line || '', booking_link: S.booking_link || '[your booking link]' };
+  return String(body || '').replace(/\{\{\s*(\w+)\s*\}\}/g, (_m, k) => vars[k] ?? '')
+    .split('\n').map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\s+/, '');
+}
+function splitSubject(text) {
+  const m = text.match(/^Subject:\s*(.*)\n+/i);
+  return m ? { subject: m[1].trim(), body: text.slice(m[0].length) } : { subject: '', body: text };
+}
+function openLink(ch, f, text) {
+  if (ch === 'whatsapp') { const d = String(f.phone || '').replace(/\D/g, ''); return d ? `https://wa.me/${d}?text=${encodeURIComponent(text)}` : ''; }
+  if (ch === 'email') { if (!f.email) return ''; const { subject, body } = splitSubject(text); return `mailto:${encodeURIComponent(f.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`; }
+  if (['linkedin', 'instagram', 'facebook', 'other'].includes(ch)) { const u = String(f.website || '').trim(); return /^https?:\/\//i.test(u) ? u : (u ? 'https://' + u : ''); }
+  return '';
+}
+async function outreach(tab = 'log') {
+  const [sc, S] = await Promise.all([scoreboard(), getSettings()]);
+  view.innerHTML = `<div class="head"><div><h1 class="d">Outreach</h1><p class="sub">Log every business you contact, on any channel. Your weekly numbers update as you go.</p></div></div>
+    <div id="score">${scoreTiles(sc)}</div>
+    <div class="tabs"><a href="#outreach/log" class="${tab === 'log' ? 'on' : ''}">Log</a><a href="#outreach/templates" class="${tab === 'templates' ? 'on' : ''}">Message templates</a></div>
+    <div id="tab"></div><dialog id="dlg"></dialog>`;
+  const refreshScore = async () => { $('#score').innerHTML = scoreTiles(await scoreboard()); bindDue(); };
+  let filter = 'all';
+  const bindDue = () => { const d = $('#dueTile'); if (d) d.onclick = () => { if (tab !== 'log') { location.hash = '#outreach/log'; return; } filter = 'due'; drawTable && drawTable(); $('#olog')?.scrollIntoView({ behavior: 'smooth' }); }; };
+  let drawTable = null;
+  bindDue();
+  const el = $('#tab');
+  if (tab === 'templates') return outreachTemplates(el);
+
+  const [templates, camps] = await Promise.all([
+    q(sb.from('message_templates').select('*').order('sort').order('created_at')),
+    q(sb.from('campaigns').select('id,name,status').in('status', ['active', 'draft']).order('created_at', { ascending: false })),
+  ]);
+  let rows = await q(sb.from('outreach').select('*').order('created_at', { ascending: false }).limit(1000));
+  const F = { channel: 'linkedin' };
+  let tplId = null;
+  el.innerHTML = `<div class="editor">
+    <div class="card"><h3>Add a business</h3>
+      <div class="fld" style="margin-top:12px"><label>Channel</label><div class="chips" id="chs">${CHANNELS.map(([k, l]) => `<button type="button" class="chip" data-ch="${k}">${l}</button>`).join('')}</div></div>
+      <div class="two">
+        <div class="fld"><label for="o_person">Person's name</label><input id="o_person" placeholder="Sarah Miller"></div>
+        <div class="fld"><label for="o_business">Business</label><input id="o_business" placeholder="Bright Smile Dental"></div>
+        <div class="fld"><label for="o_email">Email</label><input id="o_email" type="email" placeholder="sarah@brightsmile.com"></div>
+        <div class="fld"><label for="o_phone">Phone / WhatsApp</label><input id="o_phone" type="tel" placeholder="+1 512 555 0134"></div>
+        <div class="fld"><label for="o_website">Website or profile link</label><input id="o_website" placeholder="linkedin.com/in/..."></div>
+        <div class="fld"><label for="o_niche">Industry</label><input id="o_niche" placeholder="dental clinic"></div>
+        <div class="fld"><label for="o_city">City</label><input id="o_city" placeholder="Austin"></div>
+        <div class="fld"><label for="o_country">Country</label><input id="o_country" placeholder="United States"></div>
+      </div>
+      <div class="fld"><label for="o_personal_line">Personal line</label><textarea id="o_personal_line" rows="2" style="min-height:60px" placeholder="I saw you just opened a second location in Round Rock."></textarea><small>Something specific about them. It makes the message feel written for them, not sent to everyone.</small></div>
+      <div class="two">
+        <div class="fld"><label for="o_notes">Notes (only for you)</label><input id="o_notes" placeholder="Met at a webinar"></div>
+        <div class="fld"><label for="o_fu">Follow up in</label><select id="o_fu"><option value="3">3 days</option><option value="5" selected>5 days</option><option value="7">7 days</option><option value="">No follow-up</option></select></div>
+      </div>
+      <label class="tick"><input type="checkbox" id="o_camp"> Also add to an email campaign</label>
+      <div id="campBox" class="hidden">
+        ${camps.length ? `<div class="fld"><label for="o_cid">Campaign</label><select id="o_cid">${camps.map((c) => `<option value="${c.id}">${esc(c.name)}${c.status === 'draft' ? ' (draft, not sending yet)' : ''}</option>`).join('')}</select></div>
+        <label class="tick"><input type="checkbox" id="o_now"> Send the first email now (within about 2 minutes)</label>` : '<p class="note">No campaigns yet. <a href="#new">Create one</a> first.</p>'}
+      </div>
+      <div class="row"><button class="primary big" id="o_save">Save to log</button><span id="o_msg" class="note"></span></div>
+    </div>
+    <div><div class="card msgcard"><div class="ch"><h3>Message</h3><select id="tpl" style="width:auto;max-width:60%"></select></div>
+      <div id="mprev" class="mprev"></div>
+      <div class="row" style="margin-top:12px"><button id="mcopy">Copy message</button><a class="btn primary" id="mopen" target="_blank" rel="noopener">Open</a><span class="spacer"></span><a href="#outreach/templates" class="note">Edit templates</a></div>
+      <p class="note" id="mhint" style="margin-bottom:0"></p></div></div>
+  </div>
+  <div class="card" id="olog" style="margin-top:12px"><div class="row" style="margin-bottom:10px"><div class="chips" id="ofil"></div><span class="spacer"></span><input id="osearch" placeholder="Search" style="max-width:220px"></div><div class="scroll" id="otable"></div></div>`;
+
+  const val = (k) => ($('#o_' + k)?.value || '').trim();
+  const form = () => ({ channel: F.channel, person: val('person'), business: val('business'), email: val('email'), phone: val('phone'), website: val('website'), niche: val('niche'), city: val('city'), country: val('country'), personal_line: val('personal_line'), notes: val('notes') });
+  const tplFor = () => templates.filter((t) => t.channel === F.channel);
+  const drawTpl = () => {
+    const list = tplFor();
+    if (!list.find((t) => t.id === tplId)) tplId = list[0]?.id || null;
+    $('#tpl').innerHTML = list.length ? list.map((t) => `<option value="${t.id}" ${t.id === tplId ? 'selected' : ''}>${esc(t.name)}</option>`).join('') : '<option value="">No templates for this channel</option>';
+    drawMsg();
+  };
+  const drawMsg = () => {
+    const t = templates.find((x) => x.id === tplId); const f = form();
+    const text = t ? fillTemplate(t.body, f, S) : '';
+    $('#mprev').textContent = text || 'Pick a template, or add one under Message templates.';
+    const link = openLink(F.channel, f, text); const o = $('#mopen');
+    if (link) { o.href = link; o.classList.remove('hidden'); o.textContent = { whatsapp: 'Open WhatsApp', email: 'Open in email app', linkedin: 'Open profile', instagram: 'Open profile', facebook: 'Open profile', other: 'Open link' }[F.channel] || 'Open'; }
+    else { o.removeAttribute('href'); o.classList.add('hidden'); }
+    $('#mhint').textContent = F.channel === 'whatsapp' && !f.phone ? 'Add their phone number (with country code) to open WhatsApp with this message.'
+      : ['linkedin', 'instagram', 'facebook'].includes(F.channel) && !f.website ? 'Add their profile link to open it in one click. Copy the message, then paste it there.'
+      : F.channel === 'email' && !f.email ? 'Add their email to open it in your email app, or tick "Also add to an email campaign".'
+      : F.channel === 'linkedin' && /Connection note/i.test(t?.name || '') && text.length > 300 ? `This note is ${text.length} characters. LinkedIn allows 300, so shorten it.` : '';
+    window.__lastMessage = text;
+  };
+  const drawCh = () => { $$('#chs .chip').forEach((b) => b.classList.toggle('on', b.dataset.ch === F.channel)); drawTpl(); };
+  $$('#chs .chip').forEach((b) => b.onclick = () => { F.channel = b.dataset.ch; drawCh(); });
+  $('#tpl').onchange = (e) => { tplId = e.target.value; drawMsg(); };
+  $$('#tab .editor input, #tab .editor textarea').forEach((i) => i.addEventListener('input', drawMsg));
+  $('#o_camp').onchange = (e) => $('#campBox').classList.toggle('hidden', !e.target.checked);
+  $('#mcopy').onclick = () => { const t = window.__lastMessage || ''; if (!t) return; navigator.clipboard?.writeText(t).then(() => toast('Message copied')).catch(() => toast('Could not copy. Select the text and copy it.', true)); };
+  drawCh();
+
+  $('#o_save').onclick = async (e) => {
+    const f = form();
+    if (!f.person && !f.business) return toast("Add the person's name or the business.", true);
+    const wantCamp = $('#o_camp').checked;
+    if (wantCamp && !f.email) return toast('Add their email to put them in an email campaign.', true);
+    if (wantCamp && !camps.length) return toast('Create a campaign first.', true);
+    e.target.disabled = true;
+    try {
+      const fu = $('#o_fu').value;
+      const row = { ...f, status: 'contacted', follow_up_on: fu ? localDate(Date.now() + Number(fu) * 864e5) : null };
+      let note = '';
+      if (wantCamp) {
+        const cid = $('#o_cid').value;
+        const r = await q(sb.rpc('add_to_campaign', { p_campaign: cid, p: f, p_send_now: $('#o_now').checked }));
+        row.contact_id = r.contact_id; row.campaign_id = cid;
+        note = r.campaign_status === 'draft' ? ' Added to the campaign, which starts sending when you launch it.' : r.send_now ? ' First email goes out in about 2 minutes.' : ' Added to the campaign.';
+      }
+      for (const k of Object.keys(row)) if (row[k] === '') row[k] = null;
+      const saved = await q(sb.from('outreach').insert(row).select().single());
+      rows.unshift(saved);
+      toast(`${f.business || f.person} saved.${note}`);
+      ['person', 'business', 'email', 'phone', 'website', 'niche', 'city', 'country', 'personal_line', 'notes'].forEach((k) => { $('#o_' + k).value = ''; });
+      $('#o_camp').checked = false; $('#campBox').classList.add('hidden'); if ($('#o_now')) $('#o_now').checked = false;
+      drawMsg(); drawTable(); refreshScore();
+    } finally { e.target.disabled = false; }
+  };
+
+  let term = '';
+  const today = localDate();
+  const isDue = (r) => r.follow_up_on && r.follow_up_on <= today && ['contacted', 'replied', 'no_response'].includes(r.status);
+  drawTable = () => {
+    const counts = rows.reduce((a, r) => { a[r.status] = (a[r.status] || 0) + 1; return a; }, {});
+    const chips = [['all', 'All', rows.length], ['due', 'Follow-ups due', rows.filter(isDue).length], ...Object.keys(OSTAT).map((k) => [k, OSTAT[k][0], counts[k] || 0])];
+    $('#ofil').innerHTML = chips.map(([k, l, n]) => `<button class="chip ${filter === k ? 'on' : ''}" data-f="${k}">${esc(l)} <b>${fmt(n)}</b></button>`).join('');
+    $$('#ofil .chip').forEach((b) => b.onclick = () => { filter = b.dataset.f; drawTable(); });
+    const list = rows.filter((r) => (filter === 'all' || (filter === 'due' ? isDue(r) : r.status === filter)) &&
+      (!term || `${r.person} ${r.business} ${r.email} ${r.niche} ${r.city}`.toLowerCase().includes(term)));
+    $('#otable').innerHTML = `<table class="otab"><thead><tr><th>Who</th><th>Channel</th><th>Status</th><th>Follow up</th><th>Added</th><th></th></tr></thead><tbody>
+      ${list.map((r) => `<tr data-id="${r.id}" class="${isDue(r) ? 'due' : ''}"><td><b>${esc(r.person || r.business || '–')}</b>${r.person && r.business ? ` <span class="note">${esc(r.business)}</span>` : ''}${r.notes ? ` <span class="nt" title="${esc(r.notes)}">ⓘ</span>` : ''}${r.campaign_id ? ' <span class="badge b-muted">in campaign</span>' : ''}</td>
+        <td><span class="badge b-muted">${esc(CH[r.channel] || r.channel)}</span></td>
+        <td><select class="ost">${Object.entries(OSTAT).map(([k, [l]]) => `<option value="${k}" ${k === r.status ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+        <td><input class="ofu" type="date" value="${esc(r.follow_up_on || '')}"></td>
+        <td class="note">${when(r.created_at)}</td>
+        <td class="n"><button class="small ghost odel" title="Delete">Delete</button></td></tr>`).join('') || `<tr><td colspan="6" class="note">${rows.length ? 'Nothing matches.' : 'Nobody logged yet. Add the first business above.'}</td></tr>`}
+      </tbody></table>${list.length ? '' : ''}`;
+    $$('#otable tr[data-id]').forEach((tr) => {
+      const id = tr.dataset.id; const r = rows.find((x) => x.id === id);
+      $('.ost', tr).onchange = async (e) => { const saved = await q(sb.from('outreach').update({ status: e.target.value }).eq('id', id).select().single()); Object.assign(r, saved); toast(`${r.business || r.person}: ${OSTAT[r.status][0]}`); drawTable(); refreshScore(); };
+      $('.ofu', tr).onchange = async (e) => { const saved = await q(sb.from('outreach').update({ follow_up_on: e.target.value || null }).eq('id', id).select().single()); Object.assign(r, saved); toast('Follow-up date saved'); drawTable(); refreshScore(); };
+      $('.odel', tr).onclick = () => {
+        const dlg = $('#dlg');
+        dlg.innerHTML = `<form method="dialog" class="dform"><h3>Delete this entry?</h3><p class="note">${esc(r.person || r.business)} will be removed from your outreach log. Contacts and campaigns aren't touched.</p><div class="row" style="margin-top:12px"><button value="cancel" class="ghost">Cancel</button><button class="primary" id="delGo" value="ok">Delete</button></div></form>`;
+        dlg.showModal();
+        $('#delGo').onclick = async (ev) => { ev.preventDefault(); await q(sb.from('outreach').delete().eq('id', id)); rows = rows.filter((x) => x.id !== id); dlg.close(); toast('Deleted'); drawTable(); refreshScore(); };
+      };
+    });
+  };
+  $('#osearch').oninput = (e) => { term = e.target.value.toLowerCase(); drawTable(); };
+  drawTable();
+}
+async function outreachTemplates(el) {
+  const list = await q(sb.from('message_templates').select('*').order('sort').order('created_at'));
+  el.innerHTML = `<div class="card" style="margin-bottom:12px"><div class="row"><p class="note" style="margin:0;flex:1">Placeholders fill in from the business you add: ${['first_name', 'business', 'niche', 'city', 'personal_line', 'booking_link'].map((v) => `<code class="ph">{{${v}}}</code>`).join(' ')}. Empty ones disappear neatly. For email, a first line "Subject: ..." becomes the subject.</p>
+      <select id="ntch" style="width:auto">${CHANNELS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select><button class="primary" id="ntadd">+ New template</button></div></div>
+    <div id="tlist">${CHANNELS.filter(([k]) => list.some((t) => t.channel === k)).map(([k, l]) => `<h2>${l}</h2>${list.filter((t) => t.channel === k).map((t) => `<div class="card tpl" data-id="${t.id}">
+      <div class="fld"><label>Name</label><input class="tn" value="${esc(t.name)}"></div>
+      <div class="fld"><label>Message</label><textarea class="tb" rows="6">${esc(t.body)}</textarea></div>
+      <div class="row"><span class="note tc">${t.body.length} characters</span><span class="spacer"></span><button class="ghost small tdel">Delete</button><button class="primary small tsave">Save</button></div></div>`).join('')}`).join('') || '<p class="note">No templates yet.</p>'}</div><dialog id="tdlg"></dialog>`;
+  $('#ntadd').onclick = async () => {
+    const ch = $('#ntch').value;
+    await q(sb.from('message_templates').insert({ channel: ch, name: 'New ' + CH[ch] + ' message', body: 'Hi {{first_name}},\n\n{{personal_line}}\n\n', sort: 100 }));
+    toast('Template added. Edit it below.'); outreachTemplates(el);
+  };
+  $$('.tpl').forEach((card) => {
+    const id = card.dataset.id;
+    $('.tb', card).oninput = (e) => { $('.tc', card).textContent = e.target.value.length + ' characters'; };
+    $('.tsave', card).onclick = async () => { const name = $('.tn', card).value.trim(), body = $('.tb', card).value; if (!name || !body.trim()) return toast('A template needs a name and a message.', true); await q(sb.from('message_templates').update({ name, body }).eq('id', id)); toast('Template saved'); };
+    $('.tdel', card).onclick = () => {
+      const dlg = $('#tdlg');
+      dlg.innerHTML = `<form method="dialog" class="dform"><h3>Delete this template?</h3><p class="note">${esc($('.tn', card).value)}</p><div class="row" style="margin-top:12px"><button value="cancel" class="ghost">Cancel</button><button class="primary" id="tdGo" value="ok">Delete</button></div></form>`;
+      dlg.showModal();
+      $('#tdGo').onclick = async (ev) => { ev.preventDefault(); await q(sb.from('message_templates').delete().eq('id', id)); dlg.close(); toast('Template deleted'); outreachTemplates(el); };
+    };
+  });
 }
 
 sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') showLogin(); });
